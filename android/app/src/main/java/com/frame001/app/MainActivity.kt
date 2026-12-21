@@ -8,6 +8,11 @@ import android.webkit.*
 import android.widget.*
 import android.view.ViewGroup
 import android.graphics.Color
+import android.util.Base64
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.io.File
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
@@ -15,7 +20,8 @@ class MainActivity : Activity() {
     private val done = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val count = intent?.getIntExtra("count", 0) ?: 0
-            Toast.makeText(this@MainActivity, "Captured $count moments. Open the FRAME_001 editor to continue.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this@MainActivity, "Captured $count moments. Starting AI photo edits…", Toast.LENGTH_LONG).show()
+            processCapturedFrames(count)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +43,37 @@ class MainActivity : Activity() {
         root.addView(web, LinearLayout.LayoutParams(-1,0,1f))
         setContentView(root)
         registerReceiver(done, IntentFilter("com.frame001.CAPTURE_DONE"), RECEIVER_NOT_EXPORTED)
+    }
+    private fun processCapturedFrames(count: Int) {
+        Thread {
+            val dir = File(getExternalFilesDir(null), "captures")
+            val frames = dir.listFiles { f -> f.name.startsWith("moment_") && f.extension == "jpg" }?.sortedBy { it.name }?.take(count) ?: emptyList()
+            var completed = 0
+            for (file in frames) {
+                try {
+                    val encoded = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                    val body = JSONObject().put("image", "data:image/jpeg;base64," + encoded)
+                        .put("prompt", "Turn this captured video moment into a photorealistic nostalgic cinematic photograph. Preserve the exact scene, objects, action and camera angle. Remove interface elements and browser controls; reconstruct only the surrounding scene naturally. Use subtle organic film grain, gentle glow, warm amber highlights, muted teal and deep green shadows, soft contrast. Do not invent people or objects.")
+                    val connection = URL("https://frame-0001.vercel.app/api/edit").openConnection() as HttpURLConnection
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = 30000
+                    connection.readTimeout = 120000
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = connection.responseCode
+                    val responseText = (if (code in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }
+                    if (code !in 200..299) throw Exception(JSONObject(responseText).optString("error", "AI edit failed"))
+                    val image = JSONObject(responseText).getString("image")
+                    File(dir, "edited_" + file.nameWithoutExtension + ".png").writeBytes(Base64.decode(image, Base64.DEFAULT))
+                    completed++
+                    connection.disconnect()
+                } catch (_: Exception) { }
+            }
+            runOnUiThread {
+                Toast.makeText(this, "Finished " + completed + " of " + frames.size + " AI photographs. Saved in FRAME_001 app storage.", Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
     private fun requestScreenCapture() {
         val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager

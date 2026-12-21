@@ -1,5 +1,5 @@
 // Vercel serverless function. Keep OPENAI_API_KEY in Vercel Environment Variables only.
-export const config = { api: { bodyParser: { sizeLimit: "20mb" } } };
+export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", process.env.ALLOWED_ORIGIN || "*");
@@ -13,11 +13,11 @@ export default async function handler(req, res) {
   const match = typeof image === "string" && image.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return res.status(400).json({ error: "Upload a PNG, JPEG or WebP image first." });
   const bytes = Buffer.from(match[2], "base64");
-  if (bytes.length > 8 * 1024 * 1024) return res.status(413).json({ error: "Source image is too large. Try a smaller video frame." });
+  if (bytes.length > 2.5 * 1024 * 1024) return res.status(413).json({ error: "Source image is too large. The editor automatically resizes uploads; try a smaller photo." });
   const refMatch = styleReference == null ? null : (typeof styleReference === "string" && styleReference.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/));
   if (styleReference != null && !refMatch) return res.status(400).json({ error: "Style reference must be a PNG, JPEG or WebP image." });
   const refBytes = refMatch ? Buffer.from(refMatch[2], "base64") : null;
-  if (refBytes && refBytes.length > 8 * 1024 * 1024) return res.status(413).json({ error: "Style reference is too large. Choose a smaller image." });
+  if (refBytes && refBytes.length > 2.5 * 1024 * 1024) return res.status(413).json({ error: "Style reference is too large. Choose a smaller image." });
 
   const safePrompt = typeof prompt === "string" ? prompt.slice(0, 4000) : "Gently enhance and naturally expand this photograph while preserving its original scene.";
   try {

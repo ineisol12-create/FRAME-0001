@@ -34,6 +34,7 @@ class CaptureService : Service() {
         if (data == null) { stopSelf(); return START_NOT_STICKY }
         val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = mgr.getMediaProjection(code, data)
+        projection?.registerCallback(object : MediaProjection.Callback() { override fun onStop() { finishCapture() } }, Handler(Looper.getMainLooper()))
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels
         val height = metrics.heightPixels

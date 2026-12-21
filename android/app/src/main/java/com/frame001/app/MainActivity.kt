@@ -47,7 +47,7 @@ class MainActivity : Activity() {
     private fun processCapturedFrames(count: Int) {
         Thread {
             val dir = File(getExternalFilesDir(null), "captures")
-            val frames = dir.listFiles { f -> f.name.startsWith("moment_") && f.extension == "jpg" }?.sortedBy { it.name }?.take(count) ?: emptyList()
+            val frames = dir.listFiles { f -> f.name.startsWith("moment_") && f.extension == "jpg" }?.sortedBy { it.name }?.take(minOf(count, 5)) ?: emptyList()
             var completed = 0
             for (file in frames) {
                 try {

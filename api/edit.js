@@ -8,22 +8,27 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Use POST." });
   if (!process.env.OPENAI_API_KEY) return res.status(503).json({ error: "AI backend is not configured yet. Add OPENAI_API_KEY in Vercel → Project Settings → Environment Variables." });
+
   const { image, prompt } = req.body || {};
-  if (typeof image !== "string" || !/^data:image\/(png|jpeg|webp);base64,/.test(image)) return res.status(400).json({ error: "Upload a PNG, JPEG or WebP image first." });
-  if (image.length > 10_500_000) return res.status(413).json({ error: "Image is too large. Try a smaller image or video frame." });
+  const match = typeof image === "string" && image.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return res.status(400).json({ error: "Upload a PNG, JPEG or WebP image first." });
+  const bytes = Buffer.from(match[2], "base64");
+  if (bytes.length > 8 * 1024 * 1024) return res.status(413).json({ error: "Image is too large. Try a smaller video frame." });
+
   const safePrompt = typeof prompt === "string" ? prompt.slice(0, 4000) : "Gently enhance and naturally expand this photograph while preserving its original scene.";
   try {
+    const form = new FormData();
+    form.append("model", "gpt-image-2.6-flare");
+    form.append("prompt", safePrompt);
+    form.append("quality", "high");
+    form.append("size", "auto");
+    form.append("output_format", "png");
+    form.append("image", new Blob([bytes], { type: "image/" + match[1] }), "frame." + (match[1] === "jpeg" ? "jpg" : match[1]));
+
     const response = await fetch("https://api.openai.com/v1/images/edits", {
       method: "POST",
-      headers: { "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-image-2.6-flare",
-        images: [{ image_url: image }],
-        prompt: safePrompt,
-        quality: "high",
-        size: "auto",
-        output_format: "png"
-      })
+      headers: { "Authorization": `Bearer ${process.env.OPENAI_API_KEY}` },
+      body: form
     });
     const data = await response.json();
     if (!response.ok) return res.status(response.status).json({ error: data.error?.message || "Image editing request failed." });

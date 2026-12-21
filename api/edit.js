@@ -1,4 +1,5 @@
-// Vercel serverless function. Keep provider API keys in Vercel Environment Variables only.
+// FRAME / 0001 — Cloudflare Workers AI (free-tier model only).
+// No Meta/OpenAI fallback. Keep the Cloudflare token in Vercel environment variables.
 export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
 
 export default async function handler(req, res) {
@@ -8,45 +9,58 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Use POST." });
 
-  const { image, styleReference, prompt, provider = "meta" } = req.body || {};
-  const useMeta = provider === "meta";
-  const apiKey = useMeta ? process.env.META_API_KEY : process.env.OPENAI_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: useMeta
-    ? "Meta AI is not connected yet. Add META_API_KEY in Vercel → Project Settings → Environment Variables."
-    : "OpenAI is not connected yet. Add OPENAI_API_KEY in Vercel → Project Settings → Environment Variables." });
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!token || !accountId) {
+    return res.status(503).json({ error: "Cloudflare Workers AI is not fully configured. Check the two Cloudflare environment variables in Vercel." });
+  }
 
-  const match = typeof image === "string" && image.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) return res.status(400).json({ error: "Upload a PNG, JPEG or WebP image first." });
-  const bytes = Buffer.from(match[2], "base64");
-  if (bytes.length > 2.5 * 1024 * 1024) return res.status(413).json({ error: "Source image is too large. Try a smaller photo." });
+  const { image, styleReference, prompt, width, height } = req.body || {};
+  const decode = (value) => {
+    if (typeof value !== "string") return null;
+    const match = value.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) return null;
+    return { bytes: Buffer.from(match[2], "base64"), mime: "image/" + match[1] };
+  };
+  const raw = decode(image);
+  const reference = decode(styleReference);
+  if (!raw || !reference) return res.status(400).json({ error: "Upload both a raw photo and an inspiration image (PNG, JPEG or WebP)." });
+  if (raw.bytes.length > 450000 || reference.bytes.length > 450000) {
+    return res.status(413).json({ error: "Each AI reference image must be under 450 KB. The app should resize it automatically; try a smaller source image." });
+  }
 
-  const refMatch = styleReference == null ? null : (typeof styleReference === "string" && styleReference.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/));
-  if (styleReference != null && !refMatch) return res.status(400).json({ error: "Style reference must be a PNG, JPEG or WebP image." });
-  const refBytes = refMatch ? Buffer.from(refMatch[2], "base64") : null;
-  if (refBytes && refBytes.length > 2.5 * 1024 * 1024) return res.status(413).json({ error: "Style reference is too large. Choose a smaller image." });
+  const outWidth = Math.max(256, Math.min(1920, Math.round(Number(width) || 1024)));
+  const outHeight = Math.max(256, Math.min(1920, Math.round(Number(height) || 1024)));
+  const safePrompt = typeof prompt === "string" ? prompt.slice(0, 3500) : "Edit image 1 using image 0 as a visual style reference. Preserve the subject and composition, match the colour grade and extend the scene naturally.";
 
-  const safePrompt = typeof prompt === "string" ? prompt.slice(0, 4000) : "Naturally expand and enhance this photograph while preserving its original scene.";
   try {
     const form = new FormData();
-    form.append("model", useMeta ? "muse-image-2.0" : "gpt-image-2.6-flare");
     form.append("prompt", safePrompt);
-    if (!useMeta) {
-      form.append("quality", "high");
-      form.append("size", "auto");
-    }
-    form.append("output_format", "png");
-    form.append("image[]", new Blob([bytes], { type: "image/" + match[1] }), "frame." + (match[1] === "jpeg" ? "jpg" : match[1]));
-    if (refMatch && refBytes) form.append("image[]", new Blob([refBytes], { type: "image/" + refMatch[1] }), "style-reference." + (refMatch[1] === "jpeg" ? "jpg" : refMatch[1]));
-    form.append("n", "1");
+    form.append("input_image_0", new Blob([reference.bytes], { type: reference.mime }), "inspiration.jpg");
+    form.append("input_image_1", new Blob([raw.bytes], { type: raw.mime }), "photograph.jpg");
+    form.append("width", String(outWidth));
+    form.append("height", String(outHeight));
+    form.append("guidance", "3.5");
 
-    const endpoint = useMeta ? "https://api.meta.ai/v1/images/edits" : "https://api.openai.com/v1/images/edits";
-    const response = await fetch(endpoint, { method: "POST", headers: { "Authorization": `Bearer ${apiKey}` }, body: form });
-    const data = await response.json();
-    if (!response.ok) return res.status(response.status).json({ error: data.error?.message || "Image editing request failed." });
-    const result = data.data?.[0]?.b64_json;
-    if (!result) return res.status(502).json({ error: "The image service returned no edited image." });
+    // Klein 4B is a Cloudflare-hosted multi-reference image model.
+    // It is intentionally the only provider/model used by this endpoint.
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: form
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.success === false) {
+      const detail = data.errors?.[0]?.message || data.error?.message || "Cloudflare image generation failed.";
+      return res.status(response.status || 502).json({ error: detail });
+    }
+    const result = data.result?.image || data.image;
+    if (typeof result !== "string" || !result.length) {
+      return res.status(502).json({ error: "Cloudflare returned no image. Please try once more later." });
+    }
     return res.status(200).json({ image: result });
   } catch (error) {
-    return res.status(500).json({ error: "Could not reach the image editing service." });
+    return res.status(502).json({ error: "Could not reach Cloudflare Workers AI. Please try again later." });
   }
 }
